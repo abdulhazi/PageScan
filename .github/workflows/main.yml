@@ -1,0 +1,80 @@
+name: Build PageScan APK
+
+on:
+  push:
+    paths:
+      - '**.zip'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get repo files
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Create permanent signing key (first run only)
+        run: |
+          if [ ! -f signing/release.keystore ]; then
+            mkdir -p signing
+            keytool -genkeypair -v -keystore signing/release.keystore \
+              -alias pagescan -keyalg RSA -keysize 2048 -validity 36500 \
+              -storepass pagescan -keypass pagescan \
+              -dname "CN=Steven Senjaya, O=PageScan, C=ID"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add signing/release.keystore
+            git commit -m "Add permanent signing key"
+            git push
+          else
+            echo "Signing key already exists - reusing it"
+          fi
+
+      - name: Unzip project
+        run: |
+          ZIP=$(ls *.zip | head -n 1)
+          echo "Using $ZIP"
+          rm -rf build_src && mkdir build_src
+          unzip -q "$ZIP" -d build_src
+          SETTINGS=$(find build_src -name settings.gradle.kts -not -path '*/__MACOSX/*' | head -n 1)
+          PROJ=$(dirname "$SETTINGS")
+          echo "PROJ=$PROJ" >> "$GITHUB_ENV"
+          mkdir -p "$PROJ/signing"
+          cp signing/release.keystore "$PROJ/signing/release.keystore"
+
+      - name: Build APK
+        run: |
+          cd "$PROJ"
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          gradle assembleRelease --no-daemon --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/PageScan.apk"
+
+      - name: Upload APK (artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: PageScan-apk
+          path: PageScan.apk
+
+      - name: Publish APK to Releases (direct download)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest PageScan.apk \
+            --title "PageScan build ${{ github.run_number }}" \
+            --notes "Latest PageScan APK. Download PageScan.apk below and install."
